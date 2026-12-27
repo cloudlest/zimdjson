@@ -15,7 +15,7 @@ The majority of the source code is based on the C++ implementation https://githu
 Install the zimdjson library by running the following command in your project root:
 
 ```
-zig fetch --save git+https://github.com/ezequielramis/zimdjson#0.1.1
+zig fetch --save git+https://github.com/cloudlest/zimdjson#0.2.0
 ```
 
 Then write the following in your `build.zig`:
@@ -66,7 +66,7 @@ Currently, targets with Linux, Windows, or macOS operating systems and CPUs with
 
 ## Documentation
 
-The most recent documentation can be found in https://zimdjson.ramis.ar.
+The most recent documentation can be found in https://cloudlest.github.io/zimdjson.
 
 ## Reflection-based JSON
 
@@ -131,11 +131,11 @@ This is just a simple example, but this way of deserializing is as powerful as [
 - Using different union representations.
 - Custom handling unknown fields.
 
-To see all available options it offers checkout its [reference](https://zimdjson.ramis.ar/#zimdjson.ondemand.Parser.schema).
+To see all available options it offers checkout its [reference](https://cloudlest.github.io/zimdjson/#zimdjson.ondemand.Parser.schema).
 
-To see all supported Zig Standard Library's data structures checkout [this list](https://zimdjson.ramis.ar/#zimdjson.ondemand.Parser.schema.std).
+To see all supported Zig Standard Library's data structures checkout [this list](https://cloudlest.github.io/zimdjson/#zimdjson.ondemand.Parser.schema.std).
 
-To see how it can be really used checkout the [test suite](https://github.com/ezequielramis/zimdjson/blob/main/tests/schema.zig) for more examples.
+To see how it can be really used checkout the [test suite](https://github.com/cloudlest/zimdjson/blob/main/tests/schema.zig) for more examples.
 
 ## Performance
 
