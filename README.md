@@ -33,17 +33,19 @@ Then execute the following:
 const std = @import("std");
 const zimdjson = @import("zimdjson");
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}).init;
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const io = init.io;
 
     var parser = zimdjson.ondemand.StreamParser(.default).init;
     defer parser.deinit(allocator);
 
-    const file = try std.fs.cwd().openFile("twitter.json", .{});
-    defer file.close();
+    const file = try std.Io.Dir.cwd().openFile(io, "twitter.json", .{});
+    defer file.close(io);
 
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const metadata_count = try document.at("search_metadata").at("count").asUnsigned();
     std.debug.print("{} results.", .{metadata_count});
@@ -77,12 +79,11 @@ const zimdjson = @import("zimdjson");
 const Film = struct {
     name: []const u8,
     year: u32,
-    characters: []const []const u8, // we could also use std.ArrayListUnmanaged([]const u8)
+    characters: []const []const u8, // we could also use std.ArrayList([]const u8)
 };
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}).init;
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
 
     var parser = zimdjson.ondemand.FullParser(.default).init;
     defer parser.deinit(allocator);

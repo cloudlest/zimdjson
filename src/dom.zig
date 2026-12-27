@@ -124,8 +124,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         pub const max_capacity_bound = if (want_stream) std.math.maxInt(u32) * @sizeOf(Tape.Word) else std.math.maxInt(u32);
 
         // only used in full mode
-        document_buffer: std.ArrayListAlignedUnmanaged(u8, types.Aligned(true).alignment),
-        reader_error: ?std.meta.Int(.unsigned, @bitSizeOf(anyerror)),
+        document_buffer: std.array_list.Aligned(u8, .fromByteUnits(types.Aligned(true).alignment)),
 
         tape: Tape,
 
@@ -135,7 +134,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             .tape = .init,
             .max_capacity = max_capacity_bound,
             .document_buffer = .empty,
-            .reader_error = null,
         };
 
         /// Release all allocated memory, including the strings.
@@ -153,19 +151,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         /// Set the maximum depth of a JSON document.
         pub fn setMaximumDepth(self: *Self, new_depth: usize) void {
             self.max_depth = new_depth;
-        }
-
-        /// Recover the error returned from the reader.
-        /// This method should be used only when the parser returns [`error.AnyReader`](#zimdjson.types.ReaderError).
-        /// Otherwise, it results in undefined behavior.
-        pub fn recoverReaderError(self: Self, comptime Reader: type) Reader.Error {
-            if (want_stream) {
-                assert(self.tape.tokens.reader_error != null);
-                return @errorCast(@errorFromInt(self.tape.tokens.reader_error.?));
-            } else {
-                assert(self.reader_error != null);
-                return @errorCast(@errorFromInt(self.reader_error.?));
-            }
         }
 
         /// This method preallocates the necessary memory for a document based on its size.
@@ -203,7 +188,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         /// Parse a JSON document from slice. Allocated resources are owned by the parser.
         pub fn parseFromSlice(self: *Self, allocator: Allocator, document: Aligned.slice) Error!Document {
             if (want_stream) @compileError("Parsing from a slice is not supported in streaming mode");
-            self.reader_error = null;
 
             self.tape.string_buffer.reset();
             self.tape.string_buffer.allocator = allocator;
@@ -217,9 +201,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         }
 
         /// Parse a JSON document from reader. Allocated resources are owned by the parser.
-        pub fn parseFromReader(self: *Self, allocator: Allocator, reader: std.io.AnyReader) (Error || ReaderError)!Document {
-            self.reader_error = null;
-
+        pub fn parseFromReader(self: *Self, allocator: Allocator, reader: *std.Io.Reader) (Error || ReaderError)!Document {
             self.tape.string_buffer.reset();
             self.tape.string_buffer.allocator = allocator;
 
@@ -230,15 +212,12 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 common.readAllRetainingCapacity(
                     allocator,
                     reader,
-                    types.Aligned(true).alignment,
+                    .fromByteUnits(types.Aligned(true).alignment),
                     &self.document_buffer,
                     self.max_capacity,
                 ) catch |err| switch (err) {
-                    Allocator.Error.OutOfMemory => |e| return e,
-                    else => |e| {
-                        self.reader_error = @intFromError(e);
-                        return error.AnyReader;
-                    },
+                    error.StreamTooLong => return error.ExceededCapacity,
+                    error.OutOfMemory, error.ReadFailed => |e| return e,
                 };
                 const len = self.document_buffer.items.len;
                 try self.ensureTotalCapacityForReader(allocator, len);
@@ -940,7 +919,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 return self.dispatch(allocator);
             }
 
-            pub inline fn buildFromReader(self: *Tape, allocator: Allocator, reader: std.io.AnyReader) Error!void {
+            pub inline fn buildFromReader(self: *Tape, allocator: Allocator, reader: *std.Io.Reader) Error!void {
                 try self.tokens.build(allocator, reader);
                 try self.stack.ensureTotalCapacity(allocator, self.stack.max_depth);
 
@@ -980,13 +959,12 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             inline fn appendTwoWordsAssumeCapacity(self: *Tape, words: [2]Word) void {
-                const vec: @Vector(2, u64) = @bitCast(words);
-                const slice: *const [2]u64 = &vec;
+                const slice: [2]u64 = @bitCast(words);
                 if (want_stream) {
                     const arr = self.words.list.addManyAsArrayAssumeCapacity(2);
-                    @memcpy(arr, slice);
+                    @memcpy(arr, &slice);
                 } else {
-                    @memcpy(self.words_ptr, slice);
+                    @memcpy(self.words_ptr, &slice);
                     self.advanceWord(2);
                 }
             }

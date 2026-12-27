@@ -13,7 +13,7 @@ pub fn Suite(comptime suite: []const u8) type {
         zimdjson: *std.Build.Module,
         simdjson: *std.Build.Step.Compile,
         target: std.Build.ResolvedTarget,
-        optimize: std.builtin.OptimizeMode,
+        optimize: std.lang.Optimize,
         traced_alloc: ?*std.Build.Module = null,
 
         pub fn addZigBenchmark(
@@ -57,10 +57,10 @@ pub fn Suite(comptime suite: []const u8) type {
                 }),
             });
             lib.installHeader(b.addWriteFiles().add(identifier, formatTemplateHeader(name)), identifier ++ ".h");
-            lib.addCSourceFile(.{ .file = b.path("bench/" ++ identifier ++ ".cpp") });
-            lib.linkLibrary(self.simdjson);
-            lib.linkLibrary(parser);
-            lib.addIncludePath(b.path("bench"));
+            lib.root_module.addCSourceFile(.{ .file = b.path("bench/" ++ identifier ++ ".cpp") });
+            lib.root_module.linkLibrary(self.simdjson);
+            lib.root_module.linkLibrary(parser);
+            lib.root_module.addIncludePath(b.path("bench"));
             const mod = b.createModule(.{
                 .root_source_file = b.addWriteFiles().add(identifier ++ ".zig", formatWrapper(identifier, name)),
                 .target = self.target,
@@ -86,9 +86,9 @@ pub fn Suite(comptime suite: []const u8) type {
                 }),
             });
             lib.installHeader(b.addWriteFiles().add(identifier, formatTemplateHeader(name)), identifier ++ ".h");
-            lib.addCSourceFile(.{ .file = b.path("bench/" ++ identifier ++ ".c") });
-            lib.linkLibrary(parser);
-            lib.addIncludePath(b.path("bench"));
+            lib.root_module.addCSourceFile(.{ .file = b.path("bench/" ++ identifier ++ ".c") });
+            lib.root_module.linkLibrary(parser);
+            lib.root_module.addIncludePath(b.path("bench"));
             const mod = b.createModule(.{
                 .root_source_file = b.addWriteFiles().add(identifier ++ ".zig", formatWrapper(identifier, name)),
                 .target = self.target,
@@ -103,7 +103,7 @@ pub fn Suite(comptime suite: []const u8) type {
             const identifier = self.suite ++ "_" ++ name;
             const dir = "bench/" ++ self.suite ++ "/" ++ name;
             const cargo = b.addSystemCommand(&.{ "cargo", "-Z", "unstable-options", "-C", dir, "build" });
-            if (b.release_mode != .off) {
+            if (b.graph.release_mode != .off) {
                 cargo.addArg("-r");
             }
             const write_wrapper = b.addWriteFiles();
@@ -115,7 +115,7 @@ pub fn Suite(comptime suite: []const u8) type {
             });
             mod.linkSystemLibrary(identifier, .{});
             mod.addIncludePath(b.addWriteFiles().add(identifier ++ ".h", formatTemplateHeader(name)).dirname());
-            if (b.release_mode != .off) {
+            if (b.graph.release_mode != .off) {
                 mod.addLibraryPath(b.path(dir ++ "/target/release"));
             } else {
                 mod.addLibraryPath(b.path(dir ++ "/target/debug"));
@@ -126,14 +126,14 @@ pub fn Suite(comptime suite: []const u8) type {
         pub fn create(
             self: Self,
             benchs: []const Benchmark,
-            file_path: []const u8,
+            file_path: ?std.Build.LazyPath,
         ) *std.Build.Step.Run {
             const b = self.zimdjson.owner;
-            var buf = std.BoundedArray(u8, 1024).init(0) catch unreachable;
-            buf.appendSliceAssumeCapacity("pub const suite = \"");
-            buf.appendSliceAssumeCapacity(self.suite);
-            buf.appendSliceAssumeCapacity("\";\n");
-            const wrappers = formatWrappers(&buf, benchs);
+            var buf: std.ArrayList(u8) = .empty;
+            buf.appendSlice(b.allocator, "pub const suite = \"") catch @panic("OOM");
+            buf.appendSlice(b.allocator, self.suite) catch @panic("OOM");
+            buf.appendSlice(b.allocator, "\";\n") catch @panic("OOM");
+            const wrappers = formatWrappers(b.allocator, &buf, benchs);
             const mod = b.createModule(.{
                 .root_source_file = b.addWriteFiles().add(self.suite ++ ".zig", wrappers),
                 .target = self.target,
@@ -148,12 +148,16 @@ pub fn Suite(comptime suite: []const u8) type {
                     .root_source_file = b.path("bench/runner.zig"),
                     .target = self.target,
                     .optimize = self.optimize,
+                    .link_libcpp = true,
                 }),
             });
-            runner.linkLibCpp();
             runner.root_module.addImport("benchmarks", mod);
             const artifact = b.addRunArtifact(runner);
-            artifact.addArg(file_path);
+            if (file_path) |lp| {
+                artifact.addFileArg(lp);
+            } else {
+                artifact.addPassthruArgs();
+            }
             return artifact;
         }
     };
@@ -201,20 +205,20 @@ inline fn formatWrapper(comptime header: []const u8, comptime name: []const u8) 
     , .{ .header = header, .id = name });
 }
 
-fn formatWrappers(content: *std.BoundedArray(u8, 1024), benchmarks: []const Benchmark) []const u8 {
-    content.appendSliceAssumeCapacity("pub const wrappers = .{");
+fn formatWrappers(allocator: std.mem.Allocator, content: *std.ArrayList(u8), benchmarks: []const Benchmark) []const u8 {
+    content.appendSlice(allocator, "pub const wrappers = .{") catch @panic("OOM");
     for (benchmarks) |b| {
-        content.appendSliceAssumeCapacity("@import(\"");
-        content.appendSliceAssumeCapacity(b.name);
-        content.appendSliceAssumeCapacity("\"),");
+        content.appendSlice(allocator, "@import(\"") catch @panic("OOM");
+        content.appendSlice(allocator, b.name) catch @panic("OOM");
+        content.appendSlice(allocator, "\"),") catch @panic("OOM");
     }
-    content.appendSliceAssumeCapacity("};");
-    content.appendSliceAssumeCapacity("pub const names = .{");
+    content.appendSlice(allocator, "};") catch @panic("OOM");
+    content.appendSlice(allocator, "pub const names = .{") catch @panic("OOM");
     for (benchmarks) |b| {
-        content.appendSliceAssumeCapacity("\"");
-        content.appendSliceAssumeCapacity(b.name);
-        content.appendSliceAssumeCapacity("\",");
+        content.appendSlice(allocator, "\"") catch @panic("OOM");
+        content.appendSlice(allocator, b.name) catch @panic("OOM");
+        content.appendSlice(allocator, "\",") catch @panic("OOM");
     }
-    content.appendSliceAssumeCapacity("};");
-    return content.constSlice();
+    content.appendSlice(allocator, "};") catch @panic("OOM");
+    return content.items;
 }

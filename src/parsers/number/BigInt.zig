@@ -5,7 +5,61 @@ pub const Limb = usize;
 pub const limb_bits = @sizeOf(Limb) * 8;
 const Self = @This();
 const capacity = 58; // ceil(log2(10 ** (max_big_digits + -min_pow10)) / 64)
-const Limbs = std.BoundedArray(Limb, capacity);
+const Limbs = struct {
+    buffer: [capacity]Limb = undefined,
+    len: usize = 0,
+
+    fn init(initial_len: usize) error{Overflow}!Limbs {
+        if (initial_len > capacity) return error.Overflow;
+        return .{ .len = initial_len };
+    }
+
+    fn fromSlice(m: []const Limb) error{Overflow}!Limbs {
+        if (m.len > capacity) return error.Overflow;
+        var res: Limbs = .{ .len = m.len };
+        @memcpy(res.buffer[0..m.len], m);
+        return res;
+    }
+
+    fn slice(self: anytype) switch (@TypeOf(self)) {
+        *Limbs => []Limb,
+        *const Limbs => []const Limb,
+        else => @compileError("expected pointer to Limbs"),
+    } {
+        return self.buffer[0..self.len];
+    }
+
+    fn get(self: Limbs, i: usize) Limb {
+        return self.buffer[i];
+    }
+
+    fn append(self: *Limbs, item: Limb) error{Overflow}!void {
+        if (self.len >= capacity) return error.Overflow;
+        self.buffer[self.len] = item;
+        self.len += 1;
+    }
+
+    fn appendAssumeCapacity(self: *Limbs, item: Limb) void {
+        assert(self.len < capacity);
+        self.buffer[self.len] = item;
+        self.len += 1;
+    }
+
+    fn appendSliceAssumeCapacity(self: *Limbs, items: []const Limb) void {
+        assert(self.len + items.len <= capacity);
+        @memcpy(self.buffer[self.len..][0..items.len], items);
+        self.len += items.len;
+    }
+
+    fn resize(self: *Limbs, new_len: usize) error{Overflow}!void {
+        if (new_len > capacity) return error.Overflow;
+        self.len = new_len;
+    }
+
+    fn cap(_: Limbs) usize {
+        return capacity;
+    }
+};
 
 limbs: Limbs,
 
@@ -82,7 +136,7 @@ fn shlBits(self: *Self, n: u8) !void {
 
 fn shlLimbs(self: *Self, n: u8) !void {
     assert(n > 0);
-    if (n + self.len() > self.limbs.capacity()) return error.Overflow;
+    if (n + self.len() > self.limbs.cap()) return error.Overflow;
     if (self.len() != 0) {
         std.mem.copyBackwards(
             Limb,

@@ -8,7 +8,7 @@ pub const Parsers = struct {
     pub fn get(
         b: *std.Build,
         target: std.Build.ResolvedTarget,
-        optimize: std.builtin.OptimizeMode,
+        optimize: std.lang.Optimize,
     ) ?Parsers {
         const simdjson_dep = b.lazyDependency("simdjson", .{}) orelse return null;
         const simdjson = b.addLibrary(.{
@@ -18,10 +18,10 @@ pub const Parsers = struct {
                 .root_source_file = null,
                 .target = target,
                 .optimize = optimize,
+                .link_libcpp = true,
             }),
         });
-        simdjson.linkLibCpp();
-        simdjson.addCSourceFile(.{
+        simdjson.root_module.addCSourceFile(.{
             .file = simdjson_dep.path("singleheader/simdjson.cpp"),
             .flags = &.{
                 "-DSIMDJSON_IMPLEMENTATION_ICELAKE=0", // https://github.com/ziglang/zig/issues/20414
@@ -37,10 +37,10 @@ pub const Parsers = struct {
                 .root_source_file = null,
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
             }),
         });
-        yyjson.linkLibC();
-        yyjson.addCSourceFile(.{ .file = yyjson_dep.path("src/yyjson.c") });
+        yyjson.root_module.addCSourceFile(.{ .file = yyjson_dep.path("src/yyjson.c") });
         yyjson.installHeadersDirectory(yyjson_dep.path("src"), "", .{});
 
         const rapidjson_dep = b.lazyDependency("rapidjson", .{}) orelse return null;
@@ -51,10 +51,10 @@ pub const Parsers = struct {
                 .root_source_file = null,
                 .target = target,
                 .optimize = optimize,
+                .link_libcpp = true,
             }),
         });
-        rapidjson.linkLibCpp();
-        rapidjson.addCSourceFile(.{ .file = rapidjson_dep.path("include/rapidjson.cpp") });
+        rapidjson.root_module.addCSourceFile(.{ .file = rapidjson_dep.path("include/rapidjson.cpp") });
         rapidjson.installHeadersDirectory(rapidjson_dep.path("include"), "", .{});
 
         return .{

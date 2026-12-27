@@ -55,7 +55,7 @@ const vector = types.vector;
 const log = std.log;
 const assert = std.debug.assert;
 const ArenaAllocator = std.heap.ArenaAllocator;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 
 /// The available options for parsing in full mode.
 pub const FullOptions = struct {
@@ -220,7 +220,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 /// An allocator was not provided.
                 ExpectedAllocator,
             } ||
-            (if (builtin.mode == .Debug) error{
+            (if (builtin.mode == .debug) error{
                 /// Found an illegal iteration order.
                 OutOfOrderIteration,
             } else error{});
@@ -231,8 +231,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         pub const max_capacity_bound = if (want_stream) std.math.maxInt(usize) else std.math.maxInt(u32);
 
         // only used in full mode
-        document_buffer: std.ArrayListAlignedUnmanaged(u8, types.Aligned(true).alignment),
-        reader_error: ?std.meta.Int(.unsigned, @bitSizeOf(anyerror)),
+        document_buffer: std.array_list.Aligned(u8, .fromByteUnits(types.Aligned(true).alignment)),
 
         string_buffer: types.StringBuffer(max_capacity_bound),
 
@@ -247,7 +246,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             .max_capacity = max_capacity_bound,
             .max_depth = common.default_max_depth,
             .document_buffer = .empty,
-            .reader_error = null,
         };
 
         /// Release all allocated memory, including the strings.
@@ -266,19 +264,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         /// Set the maximum depth of a JSON document.
         pub fn setMaximumDepth(self: *Self, new_depth: usize) void {
             self.max_depth = new_depth;
-        }
-
-        /// Recover the error returned from the reader.
-        /// This method should be used only when the parser returns [`error.AnyReader`](#zimdjson.types.ReaderError).
-        /// Otherwise, it results in undefined behavior.
-        pub fn recoverReaderError(self: Self, comptime Reader: type) Reader.Error {
-            if (want_stream) {
-                assert(self.tape.tokens.reader_error != null);
-                return @errorCast(@errorFromInt(self.tape.tokens.reader_error.?));
-            } else {
-                assert(self.reader_error != null);
-                return @errorCast(@errorFromInt(self.reader_error.?));
-            }
         }
 
         /// This method preallocates the necessary memory for a document based on its size.
@@ -312,9 +297,8 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         /// Parse a JSON document from slice. Allocated resources are owned by the parser.
         pub fn parseFromSlice(self: *Self, allocator: Allocator, document: Aligned.slice) Error!Document {
             if (want_stream) @compileError("Parsing from a slice is not supported in streaming mode");
-            self.reader_error = null;
 
-            if (builtin.mode == .Debug) {
+            if (builtin.mode == .debug) {
                 try self.cursor.start_positions.ensureTotalCapacity(allocator, self.max_depth);
                 self.cursor.start_positions.expandToCapacity();
             }
@@ -341,12 +325,11 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         }
 
         /// Parse a JSON document from reader. Allocated resources are owned by the parser.
-        pub fn parseFromReader(self: *Self, allocator: Allocator, reader: std.io.AnyReader) (Error || ReaderError)!Document {
-            if (builtin.mode == .Debug) {
+        pub fn parseFromReader(self: *Self, allocator: Allocator, reader: *std.Io.Reader) (Error || ReaderError)!Document {
+            if (builtin.mode == .debug) {
                 try self.cursor.start_positions.ensureTotalCapacity(allocator, self.max_depth);
                 self.cursor.start_positions.expandToCapacity();
             }
-            self.reader_error = null;
 
             self.string_buffer.reset();
             self.string_buffer.allocator = allocator;
@@ -358,15 +341,12 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 common.readAllRetainingCapacity(
                     allocator,
                     reader,
-                    types.Aligned(true).alignment,
+                    .fromByteUnits(types.Aligned(true).alignment),
                     &self.document_buffer,
                     self.max_capacity,
                 ) catch |err| switch (err) {
-                    Allocator.Error.OutOfMemory => |e| return e,
-                    else => |e| {
-                        self.reader_error = @intFromError(e);
-                        return error.AnyReader;
-                    },
+                    error.StreamTooLong => return error.ExceededCapacity,
+                    error.OutOfMemory, error.ReadFailed => |e| return e,
                 };
                 const len = self.document_buffer.items.len;
                 try self.ensureTotalCapacityForReader(allocator, len);
@@ -402,21 +382,21 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
         const Cursor = struct {
             document: *Self = undefined,
             tokens: Tokens,
-            start_positions: if (builtin.mode == .Debug) ArrayList(usize) else void,
+            start_positions: if (builtin.mode == .debug) ArrayList(usize) else void,
             depth: u32,
             root: usize = undefined,
             err: ?Error,
 
             pub const init: Cursor = .{
                 .tokens = .init,
-                .start_positions = if (builtin.mode == .Debug) .empty else {},
+                .start_positions = if (builtin.mode == .debug) .empty else {},
                 .depth = 1,
                 .err = null,
             };
 
             pub fn deinit(self: *Cursor, allocator: Allocator) void {
                 self.tokens.deinit(allocator);
-                if (builtin.mode == .Debug) {
+                if (builtin.mode == .debug) {
                     self.start_positions.deinit(allocator);
                 }
             }
@@ -521,7 +501,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 });
             }
 
-            inline fn reportError(self: *Cursor, err: Error) Error!void {
+            inline fn reportError(self: *Cursor, err: Error) Error {
                 self.err = err;
                 return err;
             }
@@ -544,14 +524,14 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             /// Cast the document to a JSON value.
             /// Note that this method removes some validation, so it should be done manually.
             pub fn asValue(self: Document) Value {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return .{ .iter = self.iter, .err = error.OutOfOrderIteration };
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return .{ .iter = self.iter, .err = error.OutOfOrderIteration };
                 self.iter.assertAtRoot();
                 return .{ .iter = self.iter };
             }
 
             /// Cast the document to an object.
             pub fn asObject(self: Document) Error!Object {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const started, const object = try Object.start(self.iter);
                 if (started or try self.iter.isAtEnd()) return object;
@@ -560,7 +540,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to an array.
             pub fn asArray(self: Document) Error!Array {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const started, const array = try Array.start(self.iter);
                 if (started or try self.iter.isAtEnd()) return array;
@@ -569,7 +549,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to a number.
             pub fn asNumber(self: Document) Error!Number {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const n = try self.iter.asNumber();
                 if (try self.iter.isAtEnd()) return n;
@@ -578,7 +558,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to an unsigned integer.
             pub fn asUnsigned(self: Document) Error!u64 {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const n = try self.iter.asUnsigned();
                 if (try self.iter.isAtEnd()) return n;
@@ -587,7 +567,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to a signed integer.
             pub fn asSigned(self: Document) Error!i64 {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const n = try self.iter.asSigned();
                 if (try self.iter.isAtEnd()) return n;
@@ -596,7 +576,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to a double floating point.
             pub fn asDouble(self: Document) Error!f64 {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const n = try self.iter.asDouble();
                 if (try self.iter.isAtEnd()) return n;
@@ -612,7 +592,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             /// **Another note**: A value should be consumed once. Calling `asString` twice on the same value
             /// is an error.
             pub fn asString(self: Document) Error![]const u8 {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const str: []const u8 = try self.iter.asString();
                 if (try self.iter.isAtEnd()) return str;
@@ -626,7 +606,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             /// **Note**: In streaming mode, this value becomes invalid once it is out of the current
             /// chunk's scope, so it should be used immediately.
             pub fn asRawString(self: Document) RawString {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return .{ .iter = self.iter, .raw_str = undefined, .err = error.OutOfOrderIteration };
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return .{ .iter = self.iter, .raw_str = undefined, .err = error.OutOfOrderIteration };
                 self.iter.assertAtRoot();
                 const str: RawString = self.iter.asRawString() catch |err| .{
                     .iter = self.iter,
@@ -648,7 +628,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to a bool.
             pub fn asBool(self: Document) Error!bool {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const b = try self.iter.asBool();
                 if (try self.iter.isAtEnd()) return b;
@@ -660,7 +640,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             /// If we find a token that begins with `'n'` but is not `'null'`, then an
             /// `error.IncorrectType` is returned.
             pub fn isNull(self: Document) Error!bool {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 const n = try self.iter.isNull();
                 if (try self.iter.isAtEnd()) return n;
@@ -669,7 +649,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Cast the document to any JSON value.
             pub fn asAny(self: Document) Error!AnyValue {
-                if (builtin.mode == .Debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
+                if (builtin.mode == .debug) if (!self.iter.isAtRoot()) return error.OutOfOrderIteration;
                 self.iter.assertAtRoot();
                 return switch (self.iter.cursor.peekChar()) {
                     't', 'f' => .{ .bool = try self.asBool() },
@@ -1075,7 +1055,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
                 inline fn startedObject(self: Iterator) Error!bool {
                     self.assertAtContainerStart();
-                    if (builtin.mode == .Debug) {
+                    if (builtin.mode == .debug) {
                         self.cursor.setStartPosition(self.start_depth, self.start_position);
                     }
                     const char = self.cursor.peekChar();
@@ -1103,7 +1083,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                         return false;
                     }
                     self.cursor.descend(self.cursor.depth + 1);
-                    if (builtin.mode == .Debug) {
+                    if (builtin.mode == .debug) {
                         self.cursor.setStartPosition(self.start_depth, self.start_position);
                     }
                     return true;
@@ -1124,7 +1104,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                         try Logger.log(self.cursor.document, ptr, if (start_char == '{') "object" else "array ", self.start_depth);
                         return iter;
                     } else {
-                        if (builtin.mode == .Debug) if (!self.isAtContainerStart()) return error.OutOfOrderIteration;
+                        if (builtin.mode == .debug) if (!self.isAtContainerStart()) return error.OutOfOrderIteration;
 
                         if (self.start_char != start_char) return error.IncorrectType;
                         return self;
@@ -1176,9 +1156,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                         try self.skipChild();
                         if (unordered) search_start = self.cursor.position();
                         has_value = try self.hasNextField();
-                        if (builtin.mode == .Debug) if (self.cursor.getStartPosition(self.start_depth) != self.start_position) return error.OutOfOrderIteration;
+                        if (builtin.mode == .debug) if (self.cursor.getStartPosition(self.start_depth) != self.start_position) return error.OutOfOrderIteration;
                     } else {
-                        if (builtin.mode == .Debug) if (self.cursor.depth < self.start_depth - 1) return error.OutOfOrderIteration;
+                        if (builtin.mode == .debug) if (self.cursor.depth < self.start_depth - 1) return error.OutOfOrderIteration;
                         if (!unordered) return false;
                         has_value = try self.resetObject();
                         at_first = true;
@@ -1270,7 +1250,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                     assert(self.start_depth > 1);
                 }
 
-                inline fn reportError(self: Iterator, err: Error) Error!void {
+                inline fn reportError(self: Iterator, err: Error) Error {
                     return self.cursor.reportError(err);
                 }
             };
@@ -1493,7 +1473,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             ) schema.Error!void {
                 const string_index = self.iter.cursor.document.string_buffer.saveIndex();
                 errdefer {
-                    self.iter.reset() catch |err| (self.iter.cursor.reportError(err) catch {});
+                    self.iter.reset() catch |err| {
+                        self.iter.cursor.err = err;
+                    };
                     self.iter.cursor.document.string_buffer.loadIndex(string_index);
                 }
                 if (P) |handler| return handler.parse(dest, allocator, self);
@@ -1728,9 +1710,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Iterate over the values in the array.
             pub fn iterator(self: Array) Iterator {
-                if (builtin.mode == .Debug)
+                if (builtin.mode == .debug)
                     if (!self.iter.isAtContainerStart()) {
-                        self.iter.cursor.reportError(error.OutOfOrderIteration) catch {};
+                        self.iter.cursor.err = error.OutOfOrderIteration;
                     };
 
                 return .{ .iter = self.iter };
@@ -1870,9 +1852,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// Iterate over the fields in the object.
             pub fn iterator(self: Object) Iterator {
-                if (builtin.mode == .Debug)
+                if (builtin.mode == .debug)
                     if (!self.iter.isAtContainerStart()) {
-                        self.iter.cursor.reportError(error.OutOfOrderIteration) catch {};
+                        self.iter.cursor.err = error.OutOfOrderIteration;
                     };
 
                 return .{ .iter = self.iter };
@@ -2044,18 +2026,10 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                     fn infer() ?@This() {
                         const std_data_structure = StandardDataStructure.infer(T) orelse return null;
                         return switch (std_data_structure) {
-                            .array_list => |p| schema.std.ArrayListUnmanaged(p[0]),
-                            .array_list_aligned => |p| schema.std.ArrayListAlignedUnmanaged(p[0], p[1]),
-                            // .bit_stack => schema.std.BitStack,
-                            // .buf_map => schema.std.BufMap,
-                            // .buf_set => schema.std.BufSet,
-                            .bounded_array => |p| schema.std.BoundedArray(p[0], p[1]),
-                            .bounded_array_aligned => |p| schema.std.BoundedArrayAligned(p[0], p[1], p[2]),
+                            .array_list => |p| schema.std.ArrayList(p[0]),
+                            .array_list_aligned => |p| schema.std.ArrayListAligned(p[0], p[1]),
                             .enum_map => |p| schema.std.EnumMap(p[0], p[1]),
-                            .singly_linked_list => |p| schema.std.SinglyLinkedList(p[0]),
-                            .doubly_linked_list => |p| schema.std.DoublyLinkedList(p[0]),
                             .multi_array_list => |p| schema.std.MultiArrayList(p[0]),
-                            .segmented_list => |p| schema.std.SegmentedList(p[0], p[1]),
                             .string_array_hash_map => |p| schema.std.StringArrayHashMapUnmanaged(p[0]),
                             .string_hash_map => |p| schema.std.StringHashMapUnmanaged(p[0]),
                         };
@@ -2065,8 +2039,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             /// The list of supported data structures from the Zig Standard Library.
             pub const std = struct {
-                pub fn ArrayListUnmanaged(comptime T: type) CustomParser(_std.ArrayListUnmanaged(T)) {
-                    const Parsed = _std.ArrayListUnmanaged(T);
+                pub const ArrayListUnmanaged = @This().ArrayList;
+                pub fn ArrayList(comptime T: type) CustomParser(_std.ArrayList(T)) {
+                    const Parsed = _std.ArrayList(T);
                     const Custom = struct {
                         pub const init: Parsed = .empty;
 
@@ -2084,8 +2059,9 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                         .parse = Custom.parse,
                     };
                 }
-                pub fn ArrayListAlignedUnmanaged(comptime T: type, comptime alignment: ?u29) CustomParser(_std.ArrayListAlignedUnmanaged(T, alignment)) {
-                    const Parsed = _std.ArrayListAlignedUnmanaged(T, alignment);
+                pub const ArrayListAlignedUnmanaged = ArrayListAligned;
+                pub fn ArrayListAligned(comptime T: type, comptime alignment: ?_std.mem.Alignment) CustomParser(_std.array_list.Aligned(T, alignment)) {
+                    const Parsed = _std.array_list.Aligned(T, alignment);
                     const Custom = struct {
                         pub const init: Parsed = .empty;
 
@@ -2095,116 +2071,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                             while (try arr.next()) |child| {
                                 const item = try child.asLeaky(T, alloc, .{});
                                 try self.append(alloc, item);
-                            }
-                        }
-                    };
-                    return .{
-                        .init = Custom.init,
-                        .parse = Custom.parse,
-                    };
-                }
-                // pub const BitStack: CustomParser(_std.BitStack) = brk: {
-                //     const Parsed = _std.BitStack;
-                //     break :brk .from(struct {
-                //         pub fn init(allocator: ?Allocator) schema.Error!Parsed {
-                //             const alloc = allocator orelse return error.ExpectedAllocator;
-                //             return .init(alloc);
-                //         }
-                //         pub fn parse(_: ?Allocator, value: Value, dest: *Parsed) schema.Error!void {
-                //             const arr = try value.asArray();
-                //             while (try arr.next()) |child| {
-                //                 const item = try child.asLeaky(u1, null, null);
-                //                 try dest.push(item);
-                //             }
-                //         }
-                //     });
-                // };
-                pub fn BoundedArray(comptime T: type, comptime buffer_capacity: usize) CustomParser(_std.BoundedArray(T, buffer_capacity)) {
-                    const Parsed = _std.BoundedArray(T, buffer_capacity);
-                    const Custom = struct {
-                        pub const init: Parsed = Parsed.init(0) catch unreachable;
-
-                        pub fn parse(self: *Parsed, allocator: ?Allocator, value: Value) schema.Error!void {
-                            var arr = (try value.asArray()).iterator();
-                            while (try arr.next()) |child| {
-                                const item = try child.asLeaky(T, allocator, .{});
-                                self.append(item) catch return error.ExceededCapacity;
-                            }
-                        }
-                    };
-                    return .{
-                        .init = Custom.init,
-                        .parse = Custom.parse,
-                    };
-                }
-                pub fn BoundedArrayAligned(
-                    comptime T: type,
-                    comptime alignment: u29,
-                    comptime buffer_capacity: usize,
-                ) CustomParser(_std.BoundedArrayAligned(T, alignment, buffer_capacity)) {
-                    const Parsed = _std.BoundedArrayAligned(T, alignment, buffer_capacity);
-                    const Custom = struct {
-                        pub const init: Parsed = Parsed.init(0) catch unreachable;
-
-                        pub fn parse(self: *Parsed, allocator: ?Allocator, value: Value) schema.Error!void {
-                            var arr = (try value.asArray()).iterator();
-                            while (try arr.next()) |child| {
-                                const item = try child.asLeaky(T, allocator, .{});
-                                self.append(item) catch return error.ExceededCapacity;
-                            }
-                        }
-                    };
-                    return .{
-                        .init = Custom.init,
-                        .parse = Custom.parse,
-                    };
-                }
-                // pub const BufMap: CustomParser(_std.BufMap) = brk: {
-                //     const Parsed = _std.BufMap;
-                //     break :brk .from(struct {
-                //         pub fn init(allocator: ?Allocator) schema.Error!Parsed {
-                //             const alloc = allocator orelse return error.ExpectedAllocator;
-                //             return .init(alloc);
-                //         }
-                //         pub fn parse(_: ?Allocator, value: Value, dest: *Parsed) schema.Error!void {
-                //             const obj = try value.asObject();
-                //             while (try obj.next()) |field| {
-                //                 const key = try field.key.get();
-                //                 const str = try field.value.asRawString().getTemporal();
-                //                 try dest.put(key, str);
-                //             }
-                //         }
-                //     });
-                // };
-                // pub const BufSet: CustomParser(_std.BufSet) = brk: {
-                //     const Parsed = _std.BufSet;
-                //     break :brk .from(struct {
-                //         pub fn init(allocator: ?Allocator) schema.Error!Parsed {
-                //             const alloc = allocator orelse return error.ExpectedAllocator;
-                //             return .init(alloc);
-                //         }
-                //         pub fn parse(_: ?Allocator, value: Value, dest: *Parsed) schema.Error!void {
-                //             const arr = try value.asArray();
-                //             while (try arr.next()) |child| {
-                //                 const item = try child.asRawString().getTemporal();
-                //                 try dest.insert(item);
-                //             }
-                //         }
-                //     });
-                // };
-                pub fn DoublyLinkedList(comptime T: type) CustomParser(_std.DoublyLinkedList(T)) {
-                    const Parsed = _std.DoublyLinkedList(T);
-                    const Custom = struct {
-                        pub const init: Parsed = .{};
-
-                        pub fn parse(self: *Parsed, allocator: ?Allocator, value: Value) schema.Error!void {
-                            const alloc = allocator orelse return error.ExpectedAllocator;
-                            var arr = (try value.asArray()).iterator();
-                            while (try arr.next()) |child| {
-                                const item = try child.asLeaky(T, allocator, .{});
-                                const node = try alloc.create(Parsed.Node);
-                                node.* = .{ .data = item };
-                                self.append(node);
                             }
                         }
                     };
@@ -2245,56 +2111,6 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                             while (try arr.next()) |child| {
                                 const item = try child.asLeaky(T, alloc, .{});
                                 try self.append(alloc, item);
-                            }
-                        }
-                    };
-                    return .{
-                        .init = Custom.init,
-                        .parse = Custom.parse,
-                    };
-                }
-                pub fn SegmentedList(comptime T: type, comptime prealloc_item_count: usize) CustomParser(_std.SegmentedList(T, prealloc_item_count)) {
-                    const Parsed = _std.SegmentedList(T, prealloc_item_count);
-                    const Custom = struct {
-                        pub const init: Parsed = .{};
-
-                        pub fn parse(self: *Parsed, allocator: ?Allocator, value: Value) schema.Error!void {
-                            const alloc = allocator orelse return error.ExpectedAllocator;
-                            var arr = (try value.asArray()).iterator();
-                            while (try arr.next()) |child| {
-                                const item = try child.asLeaky(T, alloc, .{});
-                                try self.append(alloc, item);
-                            }
-                        }
-                    };
-                    return .{
-                        .init = Custom.init,
-                        .parse = Custom.parse,
-                    };
-                }
-                pub fn SinglyLinkedList(comptime T: type) CustomParser(_std.SinglyLinkedList(T)) {
-                    const Parsed = _std.SinglyLinkedList(T);
-                    const Custom = struct {
-                        pub const init: Parsed = .{};
-
-                        pub fn parse(self: *Parsed, allocator: ?Allocator, value: Value) schema.Error!void {
-                            const alloc = allocator orelse return error.ExpectedAllocator;
-                            var arr = (try value.asArray()).iterator();
-                            if (try arr.next()) |first| {
-                                {
-                                    const item = try first.asLeaky(T, allocator, .{});
-                                    const node = try alloc.create(Parsed.Node);
-                                    node.* = .{ .data = item };
-                                    self.prepend(node);
-                                }
-                                var head = self.first.?;
-                                while (try arr.next()) |child| {
-                                    const item = try child.asLeaky(T, allocator, .{});
-                                    const node = try alloc.create(Parsed.Node);
-                                    node.* = .{ .data = item };
-                                    head.insertAfter(node);
-                                    head = head.next.?;
-                                }
                             }
                         }
                     };
@@ -2417,30 +2233,21 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             fn StructFields(comptime T: type) type {
-                assert(@typeInfo(T) == .@"struct");
-                const fields = _std.meta.fields(T);
-                comptime var schema_fields: [fields.len]_std.builtin.Type.StructField = undefined;
-                inline for (0..fields.len) |i| {
-                    const field = fields[i];
-                    if (field.is_comptime) @compileError("comptime fields are not supported: " ++ @typeName(T) ++ "." ++ field.name);
-                    const schema_field = StructField(field.type);
-                    schema_fields[i] = .{
-                        .type = schema_field,
-                        .name = field.name,
+                const info = @typeInfo(T).@"struct";
+                const n = info.field_names.len;
+                comptime var field_types: [n]type = undefined;
+                comptime var field_attrs: [n]_std.lang.Type.Struct.FieldAttributes = undefined;
+                inline for (0..n) |i| {
+                    if (info.field_attrs[i].@"comptime") @compileError("comptime fields are not supported: " ++ @typeName(T) ++ "." ++ info.field_names[i]);
+                    const schema_field = StructField(info.field_types[i]);
+                    field_types[i] = schema_field;
+                    field_attrs[i] = .{
                         .default_value_ptr = &schema_field{},
-                        .is_comptime = false,
-                        .alignment = @alignOf(schema_field),
                     };
                 }
-                const sf = schema_fields;
-                return @Type(.{
-                    .@"struct" = .{
-                        .fields = &sf,
-                        .layout = .auto,
-                        .decls = &.{},
-                        .is_tuple = false,
-                    },
-                });
+                const ft = field_types;
+                const fa = field_attrs;
+                return @Struct(.auto, null, info.field_names, &ft, &fa);
             }
 
             /// Schema options for a struct field.
@@ -2462,26 +2269,27 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             fn parseStruct(comptime T: type, comptime S: schema.Struct(T), allocator: ?Allocator, value: Value) schema.Error!T {
-                const fields = _std.meta.fields(T);
-                if (@typeInfo(T).@"struct".is_tuple and fields.len > 0) {
+                const info = @typeInfo(T).@"struct";
+                const n = info.field_names.len;
+                if (info.is_tuple and n > 0) {
                     var dest = undefinedInit(T);
-                    const fields_schema_parser = makeFieldsSPTuple(T, S, fields){};
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields) |field| {
-                        const field_schema = @field(S.fields, field.name);
+                    const fields_schema_parser = makeFieldsSPTuple(T, S, info){};
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_attrs) |field_name, field_attr| {
+                        const field_schema = @field(S.fields, field_name);
                         if (field_schema.rename) |_| @compileError("Renamed fields are not supported in tuple struct '" ++ @typeName(T) ++ "'");
                         if (field_schema.skip) @compileError("Skipped fields are not supported in tuple struct '" ++ @typeName(T) ++ "'");
-                        const sp = @field(fields_schema_parser, field.name);
-                        if (field.default_value_ptr == null) {
-                            if (sp[1]) |handler| @field(dest, field.name) = handler.init;
+                        const sp = @field(fields_schema_parser, field_name);
+                        if (field_attr.default_value_ptr == null) {
+                            if (sp[1]) |handler| @field(dest, field_name) = handler.init;
                         }
                     }
                     var array = (try value.asArray()).iterator();
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields) |field| {
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_types) |field_name, field_type| {
                         if (try array.next()) |item| {
-                            const sp = @field(fields_schema_parser, field.name);
-                            try item.asAdvancedInner(field.type, sp[0], sp[1], allocator, &@field(dest, field.name));
+                            const sp = @field(fields_schema_parser, field_name);
+                            try item.asAdvancedInner(field_type, sp[0], sp[1], allocator, &@field(dest, field_name));
                         } else {
                             return error.IncorrectType;
                         }
@@ -2500,20 +2308,21 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 allocator: ?Allocator,
                 it: *Object.Iterator,
             ) schema.Error!T {
-                const fields = _std.meta.fields(T);
-                const is_packed = @typeInfo(T).@"struct".layout == .@"packed";
+                const info = @typeInfo(T).@"struct";
+                const n = info.field_names.len;
+                const is_packed = info.layout == .@"packed";
                 var dest = undefinedInit(T);
-                const fields_schema_parser = makeFieldsSPTuple(T, S, fields){};
+                const fields_schema_parser = makeFieldsSPTuple(T, S, info){};
                 comptime var non_skipped_field_count: comptime_int = 0;
-                @setEvalBranchQuota(1000 * fields.len);
-                inline for (fields) |field| {
-                    const field_schema = @field(S.fields, field.name);
-                    const sp = @field(fields_schema_parser, field.name);
-                    if (field.default_value_ptr == null) {
-                        if (sp[1]) |handler| @field(dest, field.name) = handler.init;
+                @setEvalBranchQuota(1000 * n);
+                inline for (info.field_names, info.field_attrs) |field_name, field_attr| {
+                    const field_schema = @field(S.fields, field_name);
+                    const sp = @field(fields_schema_parser, field_name);
+                    if (field_attr.default_value_ptr == null) {
+                        if (sp[1]) |handler| @field(dest, field_name) = handler.init;
                     }
                     if (field_schema.skip) {
-                        if (sp[1]) |_| {} else @compileError("Missing default value for skipped field '" ++ @typeName(T) ++ "." ++ field.name ++ "'");
+                        if (sp[1]) |_| {} else @compileError("Missing default value for skipped field '" ++ @typeName(T) ++ "." ++ field_name ++ "'");
                     } else {
                         non_skipped_field_count += 1;
                     }
@@ -2529,11 +2338,11 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 if (S.assume_ordering) {
                     var prev_field_key: ?[]const u8 = null;
                     var prev_field_value: Value = undefined;
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields, 1..) |field, i| {
-                        const field_schema = @field(S.fields, field.name);
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_types, 1..) |field_name, field_type, i| {
+                        const field_schema = @field(S.fields, field_name);
                         if (field_schema.skip) continue;
-                        const renamed_key: []const u8 = comptime resolveFieldRenaming(T, S, field.name) orelse field.name;
+                        const renamed_key: []const u8 = comptime resolveFieldRenaming(T, S, field_name) orelse field_name;
                         const field_value = brk: {
 
                             // handle the adjacent field after the previous queried field
@@ -2581,10 +2390,10 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                             }
                         };
                         if (is_packed) {
-                            const packed_field_value = try field_value.asLeaky(field.type, allocator, .{ .schema = field_schema.schema });
-                            _std.mem.writePackedIntNative(field.type, _std.mem.asBytes(&dest), @bitOffsetOf(T, field.name), packed_field_value);
+                            const packed_field_value = try field_value.asLeaky(field_type, allocator, .{ .schema = field_schema.schema });
+                            _std.mem.writePackedIntNative(field_type, _std.mem.asBytes(&dest), @bitOffsetOf(T, field_name), packed_field_value);
                         } else {
-                            @field(dest, field.name) = try field_value.asLeaky(field.type, allocator, .{ .schema = field_schema.schema });
+                            @field(dest, field_name) = try field_value.asLeaky(field_type, allocator, .{ .schema = field_schema.schema });
                         }
                         while (true) {
                             if (try it.next()) |next_field| {
@@ -2598,10 +2407,10 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                                         .use_last => {
                                             next_field.value.iter.cursor.document.string_buffer.advance(next_field_key.len);
                                             if (is_packed) {
-                                                const packed_field_value = try next_field_value.asLeaky(field.type, allocator, .{ .schema = field_schema.schema });
-                                                _std.mem.writePackedIntNative(field.type, _std.mem.asBytes(&dest), @bitOffsetOf(T, field.name), packed_field_value);
+                                                const packed_field_value = try next_field_value.asLeaky(field_type, allocator, .{ .schema = field_schema.schema });
+                                                _std.mem.writePackedIntNative(field_type, _std.mem.asBytes(&dest), @bitOffsetOf(T, field_name), packed_field_value);
                                             } else {
-                                                @field(dest, field.name) = try next_field_value.asLeaky(field.type, allocator, .{ .schema = field_schema.schema });
+                                                @field(dest, field_name) = try next_field_value.asLeaky(field_type, allocator, .{ .schema = field_schema.schema });
                                             }
                                         },
                                         .handle => |handle| {
@@ -2614,7 +2423,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                                     prev_field_value = next_field_value;
                                     break;
                                 }
-                            } else if (i < fields.len) {
+                            } else if (i < n) {
                                 return error.MissingField;
                             } else break;
                         }
@@ -2629,20 +2438,20 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                     comptime var undefined_count: u16 = 0;
                     comptime var dispatches_mut: [non_skipped_field_count]struct { []const u8, StructDispatch } = undefined;
                     comptime var i: comptime_int = 0;
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields) |field| {
-                        const field_schema = @field(S.fields, field.name);
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_types, info.field_attrs) |field_name, field_type, field_attr| {
+                        const field_schema = @field(S.fields, field_name);
                         if (field_schema.skip) continue;
                         defer i += 1;
-                        const renamed_key: []const u8 = comptime resolveFieldRenaming(T, S, field.name) orelse field.name;
-                        const has_undefined_value = @typeInfo(field.type) != .optional and field.default_value_ptr == null;
+                        const renamed_key: []const u8 = comptime resolveFieldRenaming(T, S, field_name) orelse field_name;
+                        const has_undefined_value = @typeInfo(field_type) != .optional and field_attr.default_value_ptr == null;
                         if (has_undefined_value) undefined_count += 1;
-                        const s, const p = @field(fields_schema_parser, field.name);
+                        const s, const p = @field(fields_schema_parser, field_name);
                         dispatches_mut[i] = .{ renamed_key, .{
-                            .offset = if (is_packed) @bitOffsetOf(T, field.name) else @offsetOf(T, field.name),
-                            .bit_count = @bitSizeOf(field.type),
+                            .offset = if (is_packed) @bitOffsetOf(T, field_name) else @offsetOf(T, field_name),
+                            .bit_count = if (is_packed) @bitSizeOf(field_type) else 0,
                             .has_undefined_value = has_undefined_value,
-                            .handle = TypeErasedParser(field.type, s, p).handler,
+                            .handle = TypeErasedParser(field_type, s, p).handler,
                         } };
                     }
                     const dispatches = dispatches_mut;
@@ -2677,7 +2486,7 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                             if (dispatch.has_undefined_value) undefined_count_runtime -= 1;
                         }
                         if (is_packed) {
-                            var packed_field_value: _std.meta.Int(.unsigned, @bitSizeOf(T)) = undefined;
+                            var packed_field_value: @Int(.unsigned, @bitSizeOf(T)) = undefined;
                             try dispatch.handle(@ptrCast(&packed_field_value), allocator, field.value);
                             _std.mem.writeVarPackedInt(_std.mem.asBytes(&dest), dispatch.offset, dispatch.bit_count, packed_field_value, builtin.cpu.arch.endian());
                         } else {
@@ -2698,27 +2507,25 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                 handle: *const CustomParserHandler(anyopaque),
             };
 
-            inline fn makeFieldsSPTuple(comptime T: type, comptime R: schema.Struct(T), comptime fields: []const _std.builtin.Type.StructField) type {
-                comptime var tuple_fields: [fields.len]_std.builtin.Type.StructField = undefined;
-                @setEvalBranchQuota(1000 * fields.len);
-                inline for (fields, &tuple_fields) |field, *tuple| {
-                    const field_schema = @field(R.fields, field.name);
-                    const S = comptime resolveSchema(field.type, field_schema.schema);
+            inline fn makeFieldsSPTuple(comptime T: type, comptime R: schema.Struct(T), comptime info: _std.lang.Type.Struct) type {
+                const n = info.field_names.len;
+                comptime var tuple_types: [n]type = undefined;
+                comptime var tuple_attrs: [n]_std.lang.Type.Struct.FieldAttributes = undefined;
+                @setEvalBranchQuota(1000 * n);
+                inline for (info.field_names, info.field_types, &tuple_types, &tuple_attrs) |field_name, field_type, *tt, *ta| {
+                    const field_schema = @field(R.fields, field_name);
+                    const S = comptime resolveSchema(field_type, field_schema.schema);
 
-                    const P: ?CustomParser(field.type) = comptime S.parse_with orelse CustomParser(field.type).infer();
-                    tuple.name = field.name;
-                    tuple.type = struct { @TypeOf(S), @TypeOf(P) };
-                    tuple.default_value_ptr = &@as(struct { @TypeOf(S), @TypeOf(P) }, .{ S, P });
-                    tuple.alignment = @alignOf(tuple.type);
-                    tuple.is_comptime = true;
+                    const P: ?CustomParser(field_type) = comptime S.parse_with orelse CustomParser(field_type).infer();
+                    tt.* = struct { @TypeOf(S), @TypeOf(P) };
+                    ta.* = .{
+                        .@"comptime" = true,
+                        .default_value_ptr = &@as(struct { @TypeOf(S), @TypeOf(P) }, .{ S, P }),
+                    };
                 }
-                const result_fields = tuple_fields;
-                return @Type(.{ .@"struct" = .{
-                    .fields = &result_fields,
-                    .decls = &.{},
-                    .layout = .auto,
-                    .is_tuple = false,
-                } });
+                const rt = tuple_types;
+                const ra = tuple_attrs;
+                return @Struct(.auto, null, info.field_names, &rt, &ra);
             }
 
             pub fn Enum(comptime T: type) type {
@@ -2736,29 +2543,15 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             fn EnumFields(comptime T: type) type {
-                assert(@typeInfo(T) == .@"enum");
-                const fields = _std.meta.fields(T);
-                comptime var schema_fields: [fields.len]_std.builtin.Type.StructField = undefined;
-                inline for (0..fields.len) |i| {
-                    const field = fields[i];
-                    const schema_field = EnumField;
-                    schema_fields[i] = .{
-                        .type = schema_field,
-                        .name = field.name,
-                        .default_value_ptr = &schema_field{},
-                        .is_comptime = false,
-                        .alignment = @alignOf(schema_field),
-                    };
-                }
-                const sf = schema_fields;
-                return @Type(.{
-                    .@"struct" = .{
-                        .fields = &sf,
-                        .layout = .auto,
-                        .decls = &.{},
-                        .is_tuple = false,
-                    },
-                });
+                const info = @typeInfo(T).@"enum";
+                const n = info.field_names.len;
+                return @Struct(
+                    .auto,
+                    null,
+                    info.field_names,
+                    &@as([n]type, @splat(EnumField)),
+                    &@as([n]_std.lang.Type.Struct.FieldAttributes, @splat(.{ .default_value_ptr = &EnumField{} })),
+                );
             }
 
             /// Schema options for an enum field.
@@ -2769,19 +2562,21 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
 
             fn parseEnum(comptime T: type, comptime S: schema.Enum(T), allocator: ?Allocator, value: Value) schema.Error!T {
                 _ = allocator;
-                if (@typeInfo(T).@"enum".fields.len == 0) @compileError("Unable to parse into empty enum '" ++ @typeName(T) ++ "'");
-                if (!@typeInfo(T).@"enum".is_exhaustive) @compileError("Unable to parse into non-exhaustive enum '" ++ @typeName(T) ++ "'");
+                const info = @typeInfo(T).@"enum";
+                if (info.field_names.len == 0) @compileError("Unable to parse into empty enum '" ++ @typeName(T) ++ "'");
+                if (info.mode != .exhaustive) @compileError("Unable to parse into non-exhaustive enum '" ++ @typeName(T) ++ "'");
                 const variant = try value.asRawString().getTemporal();
                 return parseEnumFromSlice(T, S, variant);
             }
 
             fn parseEnumFromSlice(comptime T: type, comptime S: schema.Enum(T), slice: []const u8) schema.Error!T {
-                const fields = _std.meta.fields(T);
-                comptime var dispatches_mut: [fields.len]struct { []const u8, T } = undefined;
-                @setEvalBranchQuota(1000 * fields.len);
-                inline for (fields, 0..) |field, i| {
-                    const renamed_variant: []const u8 = comptime resolveFieldRenaming(T, S, field.name) orelse field.name;
-                    dispatches_mut[i] = .{ renamed_variant, @field(T, field.name) };
+                const info = @typeInfo(T).@"enum";
+                const n = info.field_names.len;
+                comptime var dispatches_mut: [n]struct { []const u8, T } = undefined;
+                @setEvalBranchQuota(1000 * n);
+                inline for (info.field_names, 0..) |field_name, i| {
+                    const renamed_variant: []const u8 = comptime resolveFieldRenaming(T, S, field_name) orelse field_name;
+                    dispatches_mut[i] = .{ renamed_variant, @field(T, field_name) };
                 }
                 const dispatches = dispatches_mut;
                 const enum_map = comptime Map(T, &dispatches);
@@ -2807,29 +2602,20 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             fn UnionFields(comptime T: type) type {
-                assert(@typeInfo(T) == .@"union");
-                const fields = _std.meta.fields(T);
-                comptime var schema_fields: [fields.len]_std.builtin.Type.StructField = undefined;
-                inline for (0..fields.len) |i| {
-                    const field = fields[i];
-                    const schema_field = UnionField(field.type);
-                    schema_fields[i] = .{
-                        .type = schema_field,
-                        .name = field.name,
+                const info = @typeInfo(T).@"union";
+                const n = info.field_names.len;
+                comptime var field_types: [n]type = undefined;
+                comptime var field_attrs: [n]_std.lang.Type.Struct.FieldAttributes = undefined;
+                inline for (0..n) |i| {
+                    const schema_field = UnionField(info.field_types[i]);
+                    field_types[i] = schema_field;
+                    field_attrs[i] = .{
                         .default_value_ptr = &schema_field{},
-                        .is_comptime = false,
-                        .alignment = @alignOf(schema_field),
                     };
                 }
-                const sf = schema_fields;
-                return @Type(.{
-                    .@"struct" = .{
-                        .fields = &sf,
-                        .layout = .auto,
-                        .decls = &.{},
-                        .is_tuple = false,
-                    },
-                });
+                const ft = field_types;
+                const fa = field_attrs;
+                return @Struct(.auto, null, info.field_names, &ft, &fa);
             }
 
             /// Schema options for an union field.
@@ -2845,28 +2631,29 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             }
 
             fn parseUnion(comptime T: type, comptime S: schema.Union(T), allocator: ?Allocator, value: Value) schema.Error!T {
-                if (@typeInfo(T).@"union".fields.len == 0) @compileError("Unable to parse into empty union '" ++ @typeName(T) ++ "'");
+                const info = @typeInfo(T).@"union";
+                const n = info.field_names.len;
+                if (n == 0) @compileError("Unable to parse into empty union '" ++ @typeName(T) ++ "'");
                 const string_index = value.iter.cursor.document.string_buffer.saveIndex();
-                const fields = _std.meta.fields(T);
                 if (S.representation == .untagged) {
 
                     // workaround from https://github.com/ziglang/zig/issues/9524#issuecomment-895802551
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields) |field| {
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_types) |field_name, field_type| {
                         inner: {
-                            const field_schema = @field(S.fields, field.name);
-                            const payload = value.asLeaky(field.type, allocator, .{ .schema = field_schema.schema }) catch {
-                                value.iter.reset() catch |err| try value.iter.cursor.reportError(err);
+                            const field_schema = @field(S.fields, field_name);
+                            const payload = value.asLeaky(field_type, allocator, .{ .schema = field_schema.schema }) catch {
+                                value.iter.reset() catch |err| return value.iter.cursor.reportError(err);
                                 value.iter.cursor.document.string_buffer.loadIndex(string_index);
                                 break :inner;
                             };
-                            return @unionInit(T, field.name, payload);
+                            return @unionInit(T, field_name, payload);
                         }
                     }
 
                     return error.UnknownUnionVariant;
                 } else {
-                    const maybe_enum_type = @typeInfo(T).@"union".tag_type;
+                    const maybe_enum_type = info.tag_type;
                     const maybe_enum_schema = comptime brk: {
                         if (maybe_enum_type) |enum_type| {
                             break :brk @as(?schema.Enum(enum_type), resolveSchema(enum_type, null));
@@ -2874,21 +2661,21 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
                             break :brk null;
                         }
                     };
-                    comptime var dispatches_mut: [fields.len]struct { []const u8, UnionDispatch } = undefined;
-                    @setEvalBranchQuota(1000 * fields.len);
-                    inline for (fields, 0..) |field, i| {
-                        const field_schema = @field(S.fields, field.name);
+                    comptime var dispatches_mut: [n]struct { []const u8, UnionDispatch } = undefined;
+                    @setEvalBranchQuota(1000 * n);
+                    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
+                        const field_schema = @field(S.fields, field_name);
                         const renamed_variant: []const u8 = comptime brk: {
-                            if (resolveFieldRenaming(T, S, field.name)) |union_rename| break :brk union_rename;
+                            if (resolveFieldRenaming(T, S, field_name)) |union_rename| break :brk union_rename;
 
                             if (maybe_enum_schema) |enum_schema| {
-                                if (resolveFieldRenaming(maybe_enum_type.?, enum_schema, field.name)) |enum_rename| break :brk enum_rename;
+                                if (resolveFieldRenaming(maybe_enum_type.?, enum_schema, field_name)) |enum_rename| break :brk enum_rename;
                             }
 
-                            break :brk field.name;
+                            break :brk field_name;
                         };
                         dispatches_mut[i] = .{ renamed_variant, .{
-                            .handle = TaggedReprParser(T, S.representation, field, field_schema.schema).parseTypeErased,
+                            .handle = TaggedReprParser(T, S.representation, field_name, field_type, field_schema.schema).parseTypeErased,
                         } };
                     }
                     const dispatches = dispatches_mut;
@@ -2942,40 +2729,41 @@ pub fn Parser(comptime format: types.Format, comptime options: Options) type {
             fn TaggedReprParser(
                 comptime T: type,
                 comptime repr: UnionRepresentation,
-                comptime F: _std.builtin.Type.UnionField,
-                comptime G: ?schema.Infer(F.type),
+                comptime field_name: [:0]const u8,
+                comptime field_type: type,
+                comptime G: ?schema.Infer(field_type),
             ) type {
                 return struct {
                     pub fn parse(allocator: ?Allocator, value: Value) schema.Error!T {
                         if (repr == .internally_tagged) {
                             var it: Object.Iterator = .{ .first = false, .iter = value.iter };
-                            switch (@typeInfo(F.type)) {
+                            switch (@typeInfo(field_type)) {
                                 .@"struct" => {
-                                    const g = comptime resolveSchema(F.type, G);
-                                    const custom_parser: ?schema.CustomParser(F.type) = comptime g.parse_with orelse schema.CustomParser(F.type).infer();
+                                    const g = comptime resolveSchema(field_type, G);
+                                    const custom_parser: ?schema.CustomParser(field_type) = comptime g.parse_with orelse schema.CustomParser(field_type).infer();
                                     if (custom_parser) |_| @compileError(
                                         "Unable to parse internally tagged union variant '" ++
-                                            @typeName(T) ++ "." ++ F.name ++
+                                            @typeName(T) ++ "." ++ field_name ++
                                             "' into type '" ++
-                                            @typeName(F.type) ++ "'",
+                                            @typeName(field_type) ++ "'",
                                     );
-                                    const payload = try parseStructWithObjectIterator(F.type, g, allocator, &it);
-                                    return @unionInit(T, F.name, payload);
+                                    const payload = try parseStructWithObjectIterator(field_type, g, allocator, &it);
+                                    return @unionInit(T, field_name, payload);
                                 },
                                 .void => {
                                     if (try it.next()) |_| return error.UnknownUnionVariant;
-                                    return @unionInit(T, F.name, {});
+                                    return @unionInit(T, field_name, {});
                                 },
                                 else => @compileError(
                                     "Unable to parse internally tagged union variant '" ++
-                                        @typeName(T) ++ "." ++ F.name ++
+                                        @typeName(T) ++ "." ++ field_name ++
                                         "' into type '" ++
-                                        @typeName(F.type) ++ "'",
+                                        @typeName(field_type) ++ "'",
                                 ),
                             }
                         } else {
-                            const payload = try value.asLeaky(F.type, allocator, .{ .schema = G });
-                            return @unionInit(T, F.name, payload);
+                            const payload = try value.asLeaky(field_type, allocator, .{ .schema = G });
+                            return @unionInit(T, field_name, payload);
                         }
                     }
 
@@ -3350,23 +3138,23 @@ fn undefinedInit(comptime T: type) T {
     const info = @typeInfo(T);
     if (info != .@"struct") return undefined;
     comptime var result: T = undefined;
-    inline for (std.meta.fields(T)) |field| {
-        switch (@typeInfo(field.type)) {
+    inline for (info.@"struct".field_names, info.@"struct".field_types, info.@"struct".field_attrs) |field_name, field_type, field_attr| {
+        switch (@typeInfo(field_type)) {
             .optional => {
-                if (field.default_value_ptr) |default_value_ptr| {
-                    const default_value: *field.type = @constCast(@alignCast(@ptrCast(
+                if (field_attr.default_value_ptr) |default_value_ptr| {
+                    const default_value: *field_type = @constCast(@alignCast(@ptrCast(
                         default_value_ptr,
                     )));
-                    @field(result, field.name) = default_value.*;
+                    @field(result, field_name) = default_value.*;
                 } else {
-                    @field(result, field.name) = null;
+                    @field(result, field_name) = null;
                 }
             },
             else => {
-                const default_value: *field.type = @constCast(@alignCast(@ptrCast(
-                    field.default_value_ptr orelse continue,
+                const default_value: *field_type = @constCast(@alignCast(@ptrCast(
+                    field_attr.default_value_ptr orelse continue,
                 )));
-                @field(result, field.name) = default_value.*;
+                @field(result, field_name) = default_value.*;
             },
         }
     }
@@ -3375,17 +3163,9 @@ fn undefinedInit(comptime T: type) T {
 
 const StandardDataStructure = union(enum) {
     array_list: struct { type },
-    array_list_aligned: struct { type, ?u29 },
-    // bit_stack,
-    // buf_map,
-    // buf_set,
-    bounded_array: struct { type, usize },
-    bounded_array_aligned: struct { type, u29, usize },
+    array_list_aligned: struct { type, ?std.mem.Alignment },
     enum_map: struct { type, type },
-    singly_linked_list: struct { type },
-    doubly_linked_list: struct { type },
     multi_array_list: struct { type },
-    segmented_list: struct { type, usize },
     string_array_hash_map: struct { type },
     string_hash_map: struct { type },
 
@@ -3395,35 +3175,21 @@ const StandardDataStructure = union(enum) {
             else => return null,
         }
 
-        // if (T == std.BitStack) return .bit_stack;
-
-        // if (T == std.BufMap) return .buf_map;
-
-        // if (T == std.BufSet) return .buf_set;
-
         if (@hasDecl(T, "Slice")) {
             switch (@typeInfo(@field(T, "Slice"))) {
                 .pointer => |info| {
                     if (info.size == .slice) {
                         const child = info.child;
-                        if (T == std.ArrayListUnmanaged(child))
+                        if (T == std.ArrayList(child))
                             return .{ .array_list = .{child} };
-                        if (T == std.ArrayListAlignedUnmanaged(child, info.alignment))
-                            return .{ .array_list_aligned = .{ child, info.alignment } };
+                        if (info.attrs.@"align") |a| {
+                            const alignment: std.mem.Alignment = .fromByteUnits(a);
+                            if (T == std.array_list.Aligned(child, alignment))
+                                return .{ .array_list_aligned = .{ child, alignment } };
+                        }
                     }
                 },
                 else => {},
-            }
-        }
-
-        if (@hasDecl(T, "Node")) {
-            const Node = @field(T, "Node");
-            if (@typeInfo(Node) == .@"struct" and @hasField(Node, "data")) {
-                const child = @FieldType(Node, "data");
-                if (T == std.SinglyLinkedList(child))
-                    return .{ .singly_linked_list = .{child} };
-                if (T == std.DoublyLinkedList(child))
-                    return .{ .doubly_linked_list = .{child} };
             }
         }
 
@@ -3438,47 +3204,10 @@ const StandardDataStructure = union(enum) {
             }
         }
 
-        if (@hasField(T, "buffer")) {
-            const buffer = @FieldType(T, "buffer");
-            switch (@typeInfo(buffer)) {
-                .array => |info| {
-                    const buffer_capacity = info.len;
-                    const child = info.child;
-                    // if T == std.BoundedArrayAligned(sth aligned at 4, 32, ...), @alignOf(child) == 4 but wanted 32
-                    // that is why I search for it in the constSlice function
-                    const constSlice = @TypeOf(@field(T, "constSlice"));
-                    switch (@typeInfo(constSlice)) {
-                        .@"fn" => |fn_info| {
-                            if (fn_info.return_type) |return_type| {
-                                const alignment = std.meta.alignment(return_type);
-                                if (T == std.BoundedArray(child, buffer_capacity))
-                                    return .{ .bounded_array = .{ child, buffer_capacity } };
-                                if (T == std.BoundedArrayAligned(child, alignment, buffer_capacity))
-                                    return .{ .bounded_array_aligned = .{ child, alignment, buffer_capacity } };
-                            }
-                        },
-                        else => {},
-                    }
-                },
-                else => {},
-            }
-        }
-
         if (@hasDecl(T, "Value") and @hasDecl(T, "Key")) {
             const E = @field(T, "Key");
             const V = @field(T, "Value");
             if (T == std.EnumMap(E, V)) return .{ .enum_map = .{ E, V } };
-        }
-
-        if (@hasField(T, "prealloc_segment")) {
-            const prealloc_segment = @FieldType(T, "prealloc_segment");
-            switch (@typeInfo(prealloc_segment)) {
-                .array => |info| {
-                    if (T == std.SegmentedList(info.child, info.len))
-                        return .{ .segmented_list = .{ info.child, info.len } };
-                },
-                else => {},
-            }
         }
 
         if (@hasDecl(T, "get")) {

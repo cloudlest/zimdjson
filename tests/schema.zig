@@ -1,17 +1,20 @@
 const std = @import("std");
 const zimdjson = @import("zimdjson");
-const simdjson_data = @embedFile("simdjson-data");
+const simdjson_data = @import("simdjson-data").path;
 const Parser = zimdjson.ondemand.FullParser(.default);
 const allocator = std.testing.allocator;
+const io = std.testing.io;
 
 // JSON examples taken from https://github.com/simdjson/simdjson-data
 
 test "small/demo" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
-    const file = try std.fs.cwd().openFile(simdjson_data ++ "/jsonexamples/small/demo.json", .{});
-    defer file.close();
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    const file = try std.Io.Dir.cwd().openFile(io, simdjson_data ++ "/jsonexamples/small/demo.json", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const Image = struct {
         pub const schema: Parser.schema.Infer(@This()) = .{
@@ -108,9 +111,11 @@ test "small/demo2" {
 test "small/adversarial" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
-    const file = try std.fs.cwd().openFile(simdjson_data ++ "/jsonexamples/small/adversarial.json", .{});
-    defer file.close();
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    const file = try std.Io.Dir.cwd().openFile(io, simdjson_data ++ "/jsonexamples/small/adversarial.json", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const Schema = struct {
         @"\"Name rue": [1]struct {
@@ -137,9 +142,11 @@ test "small/adversarial" {
 test "small/truenull" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
-    const file = try std.fs.cwd().openFile(simdjson_data ++ "/jsonexamples/small/truenull.json", .{});
-    defer file.close();
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    const file = try std.Io.Dir.cwd().openFile(io, simdjson_data ++ "/jsonexamples/small/truenull.json", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const arr = try document.as([]const ?bool, allocator, .{});
     defer arr.deinit();
@@ -152,9 +159,11 @@ test "small/truenull" {
 test "github_events" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
-    const file = try std.fs.cwd().openFile(simdjson_data ++ "/jsonexamples/github_events.json", .{});
-    defer file.close();
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    const file = try std.Io.Dir.cwd().openFile(io, simdjson_data ++ "/jsonexamples/github_events.json", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const Event = union(enum) {
         pub const schema: Parser.schema.Infer(@This()) = .{
@@ -213,9 +222,11 @@ test "github_events" {
 test "github_events untagged payload" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
-    const file = try std.fs.cwd().openFile(simdjson_data ++ "/jsonexamples/github_events.json", .{});
-    defer file.close();
-    const document = try parser.parseFromReader(allocator, file.reader().any());
+    const file = try std.Io.Dir.cwd().openFile(io, simdjson_data ++ "/jsonexamples/github_events.json", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    const document = try parser.parseFromReader(allocator, &reader.interface);
 
     const Payload = union(enum) {
         pub const schema: Parser.schema.Infer(@This()) = .{
@@ -647,7 +658,7 @@ test "std.ArrayListUnmanaged" {
     try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.items[2]);
 }
 
-test "std.ArrayListAlignedUnmanaged" {
+test "std.array_list.Aligned" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
     const document = try parser.parseFromSlice(allocator,
@@ -659,63 +670,13 @@ test "std.ArrayListAlignedUnmanaged" {
     );
 
     const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.ArrayListAlignedUnmanaged(Coordinate, 32), allocator, .{});
+    var coords = try document.as(std.array_list.Aligned(Coordinate, .@"32"), allocator, .{});
     defer coords.deinit();
 
     try std.testing.expectEqual(coords.value.items.len, 3);
     try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, coords.value.items[0]);
     try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, coords.value.items[1]);
     try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.items[2]);
-}
-
-test "std.SinglyLinkedList" {
-    var parser = Parser.init;
-    defer parser.deinit(allocator);
-    const document = try parser.parseFromSlice(allocator,
-        \\[
-        \\    { "x": 1, "y": 2, "z": 3 },
-        \\    { "x": 4, "y": 5, "z": 6 },
-        \\    { "x": 7, "y": 8, "z": 9 }
-        \\]
-    );
-
-    const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.SinglyLinkedList(Coordinate), allocator, .{});
-    defer coords.deinit();
-
-    var it = coords.value.first;
-    try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(null, it);
-}
-
-test "std.DoublyLinkedList" {
-    var parser = Parser.init;
-    defer parser.deinit(allocator);
-    const document = try parser.parseFromSlice(allocator,
-        \\[
-        \\    { "x": 1, "y": 2, "z": 3 },
-        \\    { "x": 4, "y": 5, "z": 6 },
-        \\    { "x": 7, "y": 8, "z": 9 }
-        \\]
-    );
-
-    const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.DoublyLinkedList(Coordinate), allocator, .{});
-    defer coords.deinit();
-
-    var it = coords.value.first;
-    try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, it.?.data);
-    it = it.?.next;
-    try std.testing.expectEqual(null, it);
 }
 
 test "std.StringArrayHashMapUnmanaged" {
@@ -760,48 +721,6 @@ test "std.StringHashMapUnmanaged" {
     try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.get("4x4").?);
 }
 
-test "std.BoundedArray" {
-    var parser = Parser.init;
-    defer parser.deinit(allocator);
-    const document = try parser.parseFromSlice(allocator,
-        \\[
-        \\    { "x": 1, "y": 2, "z": 3 },
-        \\    { "x": 4, "y": 5, "z": 6 },
-        \\    { "x": 7, "y": 8, "z": 9 }
-        \\]
-    );
-
-    const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.BoundedArray(Coordinate, 3), allocator, .{});
-    defer coords.deinit();
-
-    try std.testing.expectEqual(coords.value.len, 3);
-    try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, coords.value.get(0));
-    try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, coords.value.get(1));
-    try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.get(2));
-}
-
-test "std.BoundedArrayAligned" {
-    var parser = Parser.init;
-    defer parser.deinit(allocator);
-    const document = try parser.parseFromSlice(allocator,
-        \\[
-        \\    { "x": 1, "y": 2, "z": 3 },
-        \\    { "x": 4, "y": 5, "z": 6 },
-        \\    { "x": 7, "y": 8, "z": 9 }
-        \\]
-    );
-
-    const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.BoundedArrayAligned(Coordinate, 32, 4), allocator, .{});
-    defer coords.deinit();
-
-    try std.testing.expectEqual(coords.value.len, 3);
-    try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, coords.value.get(0));
-    try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, coords.value.get(1));
-    try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.get(2));
-}
-
 test "std.EnumMap" {
     var parser = Parser.init;
     defer parser.deinit(allocator);
@@ -819,27 +738,6 @@ test "std.EnumMap" {
     try std.testing.expectEqualStrings("blue", map.get(.car).?);
     try std.testing.expectEqualStrings("red", map.get(.bike).?);
     try std.testing.expectEqualStrings("green", map.get(.@"4x4").?);
-}
-
-test "std.SegmentedList" {
-    var parser = Parser.init;
-    defer parser.deinit(allocator);
-    const document = try parser.parseFromSlice(allocator,
-        \\[
-        \\    { "x": 1, "y": 2, "z": 3 },
-        \\    { "x": 4, "y": 5, "z": 6 },
-        \\    { "x": 7, "y": 8, "z": 9 }
-        \\]
-    );
-
-    const Coordinate = struct { x: i32, y: i32, z: i32 };
-    var coords = try document.as(std.SegmentedList(Coordinate, 0), allocator, .{});
-    defer coords.deinit();
-
-    try std.testing.expectEqual(coords.value.len, 3);
-    try std.testing.expectEqual(Coordinate{ .x = 1, .y = 2, .z = 3 }, coords.value.at(0).*);
-    try std.testing.expectEqual(Coordinate{ .x = 4, .y = 5, .z = 6 }, coords.value.at(1).*);
-    try std.testing.expectEqual(Coordinate{ .x = 7, .y = 8, .z = 9 }, coords.value.at(2).*);
 }
 
 test "std.MultiArrayList" {

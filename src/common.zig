@@ -64,18 +64,18 @@ pub const tables = struct {
 
 pub fn readAllRetainingCapacity(
     allocator: Allocator,
-    self: anytype,
-    comptime alignment: ?u29,
-    array_list: *std.ArrayListAlignedUnmanaged(u8, alignment),
+    reader: *std.Io.Reader,
+    comptime alignment: ?std.mem.Alignment,
+    array_list: *std.array_list.Aligned(u8, alignment),
     max_append_size: usize,
-) !void {
+) (Allocator.Error || std.Io.Reader.ShortError || error{StreamTooLong})!void {
     try array_list.ensureTotalCapacity(allocator, @min(max_append_size, 4096));
     const original_len = array_list.items.len;
     var start_index: usize = original_len;
     while (true) {
         array_list.expandToCapacity();
         const dest_slice = array_list.items[start_index..];
-        const bytes_read = try self.readAll(dest_slice);
+        const bytes_read = try reader.readSliceShort(dest_slice);
         start_index += bytes_read;
 
         if (start_index - original_len > max_append_size) {

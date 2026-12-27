@@ -6,8 +6,8 @@ const arch = builtin.cpu.arch;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
-const signed = std.builtin.Signedness.signed;
-const unsigned = std.builtin.Signedness.unsigned;
+const signed = std.lang.Signedness.signed;
+const unsigned = std.lang.Signedness.unsigned;
 
 pub const vector = @Vector(Vector.bytes_len, u8);
 pub const vectors = [Mask.computed_vectors]vector;
@@ -77,23 +77,7 @@ pub const ValueType = enum {
     array,
 };
 
-pub const ReaderError = error{
-    /// A generic error occurred while reading from the provided reader. If you want to know
-    /// which specific error occurred, you can "recover" it using the following pattern:
-    ///
-    /// ```zig
-    /// const document = parser.parseFromReader(allocator, file.reader().any()) catch |err| switch (err) {
-    ///    error.AnyReader => return parser.recoverReaderError(@TypeOf(file.reader())),
-    ///    else => |e| return e,
-    /// };
-    ///
-    /// const array = document.asArray() catch |err| switch (err) {
-    ///    error.AnyReader => return parser.recoverReaderError(@TypeOf(file.reader())),
-    ///    else => |e| return e,
-    /// };
-    /// ```
-    AnyReader,
-};
+pub const ReaderError = std.Io.Reader.ShortError;
 
 pub const ParseError = error{
     /// The document exceeds the user-specified depth limitation.
@@ -165,7 +149,7 @@ pub const Predicate = struct {
     const E = 8;
 
     const predicate = @Vector(L, bool);
-    const @"packed" = meta.Int(unsigned, L);
+    const @"packed" = @Int(unsigned, L);
     const unpacked = vector;
 
     pub inline fn pack(p: predicate) @"packed" {
@@ -173,8 +157,8 @@ pub const Predicate = struct {
     }
 
     pub inline fn unpack(p: predicate) unpacked {
-        return @as(@Vector(L, meta.Int(unsigned, E)), @bitCast(@as(
-            @Vector(L, meta.Int(signed, E)),
+        return @as(@Vector(L, @Int(unsigned, E)), @bitCast(@as(
+            @Vector(L, @Int(signed, E)),
             @intCast(@as(
                 @Vector(L, i1),
                 @bitCast(
@@ -192,7 +176,7 @@ pub fn BoundedArrayList(comptime T: type, comptime initial_max_capacity: usize) 
         const Self = @This();
 
         max_capacity: usize,
-        list: std.ArrayListUnmanaged(T),
+        list: std.ArrayList(T),
 
         pub const empty = Self{
             .list = .empty,

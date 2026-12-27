@@ -1,19 +1,22 @@
 const std = @import("std");
 const ondemand = @import("zimdjson").ondemand;
-const parse_number_fxx = @embedFile("parse_number_fxx");
+const parse_number_fxx = @import("parse_number_fxx").path;
 
 fn testFrom(comptime set: []const u8) !void {
     // std.debug.print("START:   {s}\n", .{set});
     const path = parse_number_fxx ++ "/data/" ++ set ++ ".txt";
     const allocator = std.testing.allocator;
+    const io = std.testing.io;
     var parser = ondemand.FullParser(.default).init;
     defer parser.deinit(allocator);
     const buf = try allocator.alloc(u8, 2048);
     defer allocator.free(buf);
-    const file = try std.fs.cwd().openFile(path, .{});
-    var reader = file.reader();
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var reader = file.reader(io, buf);
     var i: usize = 1;
-    while (reader.readUntilDelimiterOrEof(buf, '\n') catch return) |line| : (i += 1) {
+    while (try reader.interface.takeDelimiter('\n')) |raw_line| : (i += 1) {
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
         const expected = line[4 + 8 + 2 ..][0..16];
         var actual_buf: [16]u8 = undefined;
         const str = line[4 + 8 + 16 + 3 ..];

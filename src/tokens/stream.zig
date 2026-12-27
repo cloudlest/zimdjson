@@ -52,8 +52,7 @@ pub fn Stream(comptime options: Options) type {
             ixs: usize = 0,
         };
 
-        reader: std.io.AnyReader = undefined,
-        reader_error: ?std.meta.Int(.unsigned, @bitSizeOf(anyerror)),
+        reader: *std.Io.Reader = undefined,
 
         document: RingBuffer(u8, chunk_len * options.slots) = undefined,
         indexes: RingBuffer(index_type, chunk_len * options.slots) = undefined,
@@ -65,18 +64,16 @@ pub fn Stream(comptime options: Options) type {
         mapped: bool,
 
         const bogus_token = ' ';
-        pub const init = std.mem.zeroInit(Self, .{
-            .reader_error = null,
+        pub const init: Self = .{
             .mapped = false,
-        });
+        };
 
-        pub fn build(self: *Self, _: std.mem.Allocator, reader: std.io.AnyReader) Error!void {
+        pub fn build(self: *Self, _: std.mem.Allocator, reader: *std.Io.Reader) Error!void {
             if (self.mapped) {
                 const document = self.document;
                 const indexes = self.indexes;
                 self.* = .{
                     .reader = reader,
-                    .reader_error = null,
                     .mapped = true,
                 };
                 self.document = document;
@@ -84,7 +81,6 @@ pub fn Stream(comptime options: Options) type {
             } else {
                 self.* = .{
                     .reader = reader,
-                    .reader_error = null,
                     .mapped = false,
                 };
                 self.document = try .init();
@@ -168,10 +164,7 @@ pub fn Stream(comptime options: Options) type {
 
         fn index(self: *Self, head: Cursor) Error!usize {
             const buf = self.document.ptr()[self.document.mask(head.doc)..][0..chunk_len];
-            const read: u32 = @intCast(self.reader.readAll(buf) catch |err| {
-                self.reader_error = @intFromError(err);
-                return error.AnyReader;
-            });
+            const read: u32 = @intCast(try self.reader.readSliceShort(buf));
 
             if (read < chunk_len) {
                 @branchHint(.unlikely);
@@ -183,7 +176,7 @@ pub fn Stream(comptime options: Options) type {
                     // skip to the next slot
                     @memset(buf[read..chunk_len], ' ');
                 } else {
-                    const padding = bogus_indexed_tokens ++ (" " ** (types.block_len - bogus_indexed_tokens.len));
+                    const padding: [types.block_len]u8 = bogus_indexed_tokens.* ++ @as([types.block_len - bogus_indexed_tokens.len]u8, @splat(' '));
                     const len = @min(types.block_len, chunk_len - read);
                     @memcpy(buf[read..][0..len], padding[0..len]);
 

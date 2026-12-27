@@ -8,5 +8,6 @@ exe
 .ccls-cache
 .zig-cache
 .zig-out
+zig-pkg
 results
 target

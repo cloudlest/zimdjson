@@ -6,7 +6,7 @@ const Vector = types.Vector;
 const vector = types.vector;
 const umask = types.umask;
 const assert = std.debug.assert;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {

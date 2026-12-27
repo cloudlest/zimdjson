@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) !void {
             \\Prefix the file path with the current directory instead
             \\                               of simdjson/simdjson-data (default: no)
         ) orelse false;
-        var path_buf: [1024]u8 = undefined;
+        const json_file = b.option([]const u8, "file", "JSON file path for benchmarks and tools");
 
         {
             const docs = b.step("docs", "Generate documentation");
@@ -78,7 +78,7 @@ pub fn build(b: *std.Build) !void {
                 });
                 const path = b.path("tests/minefield.zig");
                 const run_minefield_gen = b.addRunArtifact(minefield_gen);
-                run_minefield_gen.addArg(path.getPath(b));
+                run_minefield_gen.addFileArg2(path, .{ .make_absolute = true });
 
                 const minefield = b.addTest(.{
                     .root_module = b.createModule(.{
@@ -102,12 +102,14 @@ pub fn build(b: *std.Build) !void {
                 const adversarial_step = b.step("tests/adversarial", "Run test suite 'adversarial'");
                 const adversarial_gen = b.addExecutable(.{
                     .name = "adversarial_gen",
-                    .root_source_file = b.path("tests/adversarial_gen.zig"),
-                    .target = target,
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("tests/adversarial_gen.zig"),
+                        .target = target,
+                    }),
                 });
                 const path = b.path("tests/adversarial.zig");
                 const run_adversarial_gen = b.addRunArtifact(adversarial_gen);
-                run_adversarial_gen.addArg(path.getPath(b));
+                run_adversarial_gen.addFileArg2(path, .{ .make_absolute = true });
 
                 const adversarial = b.addTest(.{
                     .root_module = b.createModule(.{
@@ -131,12 +133,14 @@ pub fn build(b: *std.Build) !void {
                 const examples_step = b.step("tests/examples", "Run test suite 'examples'");
                 const examples_gen = b.addExecutable(.{
                     .name = "examples_gen",
-                    .root_source_file = b.path("tests/examples_gen.zig"),
-                    .target = target,
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("tests/examples_gen.zig"),
+                        .target = target,
+                    }),
                 });
                 const path = b.path("tests/examples.zig");
                 const run_examples_gen = b.addRunArtifact(examples_gen);
-                run_examples_gen.addArg(path.getPath(b));
+                run_examples_gen.addFileArg2(path, .{ .make_absolute = true });
 
                 const examples = b.addTest(.{
                     .root_module = b.createModule(.{
@@ -146,7 +150,7 @@ pub fn build(b: *std.Build) !void {
                     }),
                 });
                 if (target.result.os.tag == .macos) {
-                    examples.linkLibC();
+                    examples.root_module.link_libc = true;
                 }
                 if (b.lazyDependency("simdjson-data", .{})) |dep| {
                     addEmbeddedPath(b, examples, dep, "simdjson-data");
@@ -204,7 +208,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "index";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'SIMD indexer'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite_dom = bench.Suite(name){ .zimdjson = zimdjson, .simdjson = p.simdjson, .target = target, .optimize = optimize };
@@ -222,7 +226,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "dom";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'DOM parsing'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite_dom = bench.Suite(name){ .zimdjson = zimdjson, .simdjson = p.simdjson, .target = target, .optimize = optimize };
@@ -243,7 +247,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "streaming";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'streaming'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite_dom = bench.Suite(name){ .zimdjson = zimdjson, .simdjson = p.simdjson, .target = target, .optimize = optimize };
@@ -264,11 +268,10 @@ pub fn build(b: *std.Build) !void {
                 const name = "find-tweet";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'find tweet'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = path: {
-                    if (b.lazyDependency("simdjson-data", .{})) |dep| {
-                        break :path dep.path("jsonexamples/twitter.json").getPath(b);
-                    } else break :path "";
-                };
+                const file_path: ?std.Build.LazyPath = if (b.lazyDependency("simdjson-data", .{})) |dep|
+                    dep.path("jsonexamples/twitter.json")
+                else
+                    null;
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -296,11 +299,10 @@ pub fn build(b: *std.Build) !void {
                 const name = "top-tweet";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'top tweet'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = path: {
-                    if (b.lazyDependency("simdjson-data", .{})) |dep| {
-                        break :path dep.path("jsonexamples/twitter.json").getPath(b);
-                    } else break :path "";
-                };
+                const file_path: ?std.Build.LazyPath = if (b.lazyDependency("simdjson-data", .{})) |dep|
+                    dep.path("jsonexamples/twitter.json")
+                else
+                    null;
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -328,11 +330,10 @@ pub fn build(b: *std.Build) !void {
                 const name = "partial-tweets";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'partial tweets'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = path: {
-                    if (b.lazyDependency("simdjson-data", .{})) |dep| {
-                        break :path dep.path("jsonexamples/twitter.json").getPath(b);
-                    } else break :path "";
-                };
+                const file_path: ?std.Build.LazyPath = if (b.lazyDependency("simdjson-data", .{})) |dep|
+                    dep.path("jsonexamples/twitter.json")
+                else
+                    null;
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -360,11 +361,10 @@ pub fn build(b: *std.Build) !void {
                 const name = "distinct-user-id";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'distinct user id'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = path: {
-                    if (b.lazyDependency("simdjson-data", .{})) |dep| {
-                        break :path dep.path("jsonexamples/twitter.json").getPath(b);
-                    } else break :path "";
-                };
+                const file_path: ?std.Build.LazyPath = if (b.lazyDependency("simdjson-data", .{})) |dep|
+                    dep.path("jsonexamples/twitter.json")
+                else
+                    null;
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -392,7 +392,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "find-system";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'find system'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -420,7 +420,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "top-factions";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'top factions'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -448,7 +448,7 @@ pub fn build(b: *std.Build) !void {
                 const name = "coordinates";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'coordinates'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -476,11 +476,10 @@ pub fn build(b: *std.Build) !void {
                 const name = "schema";
                 const bench_step = b.step("bench/" ++ name, "Run benchmark 'schema'");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = path: {
-                    if (b.lazyDependency("simdjson-data", .{})) |dep| {
-                        break :path dep.path("jsonexamples/twitter.json").getPath(b);
-                    } else break :path "";
-                };
+                const file_path: ?std.Build.LazyPath = if (b.lazyDependency("simdjson-data", .{})) |dep|
+                    dep.path("jsonexamples/twitter.json")
+                else
+                    null;
 
                 if (parsers) |p| {
                     var suite = bench.Suite(name){
@@ -571,7 +570,7 @@ pub fn build(b: *std.Build) !void {
             // }
             {
                 const profile_step = b.step("tools/profile", "Profile a Zig program with Tracy");
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 const traced_zimdjson = b.createModule(.{
                     .root_source_file = b.path("src/zimdjson.zig"),
@@ -607,13 +606,13 @@ pub fn build(b: *std.Build) !void {
                 profile.root_module.addImport("tracy", tracy_module);
 
                 const run_profile = b.addRunArtifact(profile);
-                run_profile.addArg(file_path);
+                if (file_path) |lp| run_profile.addFileArg(lp) else run_profile.addPassthruArgs();
                 profile_step.dependOn(&run_profile.step);
             }
             {
                 const profile_step = b.step("tools/profile-cpp", "Profile a C++ program with Tracy");
                 const parsers = Parsers.get(b, target, optimize);
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 if (parsers) |p| {
                     const profile = b.addExecutable(.{
@@ -625,19 +624,19 @@ pub fn build(b: *std.Build) !void {
                         }),
                     });
 
-                    profile.addCSourceFile(.{ .file = b.path("tools/profile.cpp"), .flags = &.{"-DTRACY_ENABLE"} });
-                    profile.linkSystemLibrary("TracyClient");
-                    profile.linkLibrary(p.simdjson);
-                    profile.linkLibrary(p.yyjson);
+                    profile.root_module.addCSourceFile(.{ .file = b.path("tools/profile.cpp"), .flags = &.{"-DTRACY_ENABLE"} });
+                    profile.root_module.linkSystemLibrary("TracyClient", .{});
+                    profile.root_module.linkLibrary(p.simdjson);
+                    profile.root_module.linkLibrary(p.yyjson);
 
                     const run_profile = b.addRunArtifact(profile);
-                    run_profile.addArg(file_path);
+                    if (file_path) |lp| run_profile.addFileArg(lp) else run_profile.addPassthruArgs();
                     profile_step.dependOn(&run_profile.step);
                 }
             }
             {
                 const print_step = b.step("tools/print", "Print a parsed JSON file");
-                const file_path = try getProvidedPath(b, &path_buf, use_cwd);
+                const file_path = getProvidedPath(b, json_file, use_cwd);
 
                 const exe = b.addExecutable(.{
                     .name = "print",
@@ -651,7 +650,7 @@ pub fn build(b: *std.Build) !void {
                 exe.root_module.addImport("zimdjson", zimdjson);
 
                 const run_profile = b.addRunArtifact(exe);
-                run_profile.addArg(file_path);
+                if (file_path) |lp| run_profile.addFileArg(lp) else run_profile.addPassthruArgs();
                 print_step.dependOn(&run_profile.step);
             }
         }
@@ -660,16 +659,16 @@ pub fn build(b: *std.Build) !void {
 }
 
 fn addEmbeddedPath(b: *std.Build, compile: *std.Build.Step.Compile, dep: *std.Build.Dependency, alias: []const u8) void {
-    compile.root_module.addAnonymousImport(alias, .{
-        .root_source_file = b.addWriteFiles().add(alias, dep.path(".").getPath(b)),
-    });
+    const options = b.addOptions();
+    options.addOptionPathUntracked("path", dep.path("."));
+    compile.root_module.addOptions(alias, options);
 }
 
-fn getProvidedPath(b: *std.Build, buf: []u8, use_cwd: bool) ![]const u8 {
-    const json_path = if (b.args) |args| args[0] else "";
+fn getProvidedPath(b: *std.Build, json_file: ?[]const u8, use_cwd: bool) ?std.Build.LazyPath {
+    const json_path = json_file orelse return null;
     if (use_cwd) {
-        return try std.fs.cwd().realpath(json_path, buf);
+        return b.graph.cwdRelativePath(json_path);
     } else if (b.lazyDependency("simdjson-data", .{})) |dep| {
-        return b.pathJoin(&.{ dep.path("jsonexamples").getPath(b), json_path });
-    } else return "";
+        return dep.path(b.pathJoin(&.{ "jsonexamples", json_path }));
+    } else return null;
 }
